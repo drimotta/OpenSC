@@ -1713,7 +1713,13 @@ iasecc_set_security_env(struct sc_card *card,
 
 	aflags = env->algorithm_flags;
 
-	if (!(aflags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)) {
+	if (operation == SC_SEC_OPERATION_DECIPHER) {
+		if (!(aflags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02)) {
+			rv = SC_ERROR_NOT_SUPPORTED;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Only supported decipher with PKCS1 padding");
+		}
+	}
+	else if (!(aflags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)) {
 		rv = SC_ERROR_NOT_SUPPORTED;
 		LOG_TEST_GOTO_ERR(ctx, rv, "Only supported signature with PKCS1 padding");
 	}
