@@ -145,6 +145,51 @@ _iasecc_cpx_fixup_prkdf(struct sc_pkcs15_card *p15card)
 
 
 /*
+ * Some Oberthur cards (e.g. those issued for ICP-Brasil certificates) reference
+ * a digest-only algorithm as the algorithm of their private keys. Drop such
+ * references, so that the PKCS#11 layer hashes and pads on the host.
+ */
+static int
+_iasecc_oberthur_fixup_prkdf(struct sc_pkcs15_card *p15card)
+{
+	struct sc_context * const ctx = p15card->card->ctx;
+	struct sc_supported_algo_info *token_algos = p15card->tokeninfo->supported_algos;
+	struct sc_pkcs15_object *pkobjs[32];
+	int ii, jj, kk, out, count;
+	int rv;
+
+	LOG_FUNC_CALLED(ctx);
+
+	rv = sc_pkcs15_get_objects(p15card, SC_PKCS15_TYPE_PRKEY, pkobjs, sizeof(pkobjs)/sizeof(pkobjs[0]));
+	LOG_TEST_RET(ctx, rv, "Cannot get PRKEY objects list");
+
+	count = rv;
+	for (ii = 0; ii < count; ii++) {
+		struct sc_pkcs15_prkey_info *prkey_info = (struct sc_pkcs15_prkey_info *)pkobjs[ii]->data;
+		unsigned int *refs = prkey_info->algo_refs;
+
+		for (jj = 0, out = 0; jj < SC_MAX_SUPPORTED_ALGORITHMS && refs[jj]; jj++) {
+			for (kk = 0; kk < SC_MAX_SUPPORTED_ALGORITHMS && token_algos[kk].reference; kk++)
+				if (token_algos[kk].reference == refs[jj])
+					break;
+
+			if (kk < SC_MAX_SUPPORTED_ALGORITHMS && token_algos[kk].reference
+					&& token_algos[kk].operations == SC_PKCS15_ALGO_OP_HASH) {
+				sc_log(ctx, "drop digest-only algorithm reference %u of key '%s'",
+						refs[jj], pkobjs[ii]->label);
+				continue;
+			}
+			refs[out++] = refs[jj];
+		}
+		for (; out < jj; out++)
+			refs[out] = 0;
+	}
+
+	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+}
+
+
+/*
  * It is the entry point for 2 models of cards that need some hot patching
  * - Gemalto cards
  * - CPx: fixup algo_refs from the prkey
@@ -176,6 +221,12 @@ _iasecc_parse_df(struct sc_pkcs15_card *p15card, struct sc_pkcs15_df *df)
 			sc_log(ctx, "Warning: the %d card has an invalid DF, hot patch to be applied",
 				p15card->card->type);
 			break;
+		case SC_CARD_TYPE_IASECC_OBERTHUR:
+			if (df->type == SC_PKCS15_PRKDF) {
+				rv = _iasecc_oberthur_fixup_prkdf(p15card);
+				LOG_TEST_RET(ctx, rv, "Cannot fixup Oberthur PrKDF");
+			}
+			LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 		default:
 			sc_log(ctx, "the %d card has a proper DF, no need for a hot patch",
 				p15card->card->type);

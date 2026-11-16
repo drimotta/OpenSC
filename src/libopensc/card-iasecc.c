@@ -1723,6 +1723,14 @@ iasecc_set_security_env(struct sc_card *card,
 			sc_log(ctx, "CKM_RSA_PKCS asked -- use 'AUTHENTICATE' sign operation instead of 'SIGN'");
 			operation = SC_SEC_OPERATION_AUTHENTICATE;
 		}
+		else if (card->type == SC_CARD_TYPE_IASECC_OBERTHUR && auth_meth != SC_AC_NEVER
+				&& (sign_meth == SC_AC_NEVER || OPENSSL_VERSION_NUMBER >= 0x30000000L))   {
+			/* PSO_DST is not allowed for this key, or cannot be used with OpenSSL 3
+			 * (see iasecc_qsign_data_sha256()). The DigestInfo is built in
+			 * iasecc_compute_signature_at() */
+			sc_log(ctx, "PSO_DST not available -- use 'AUTHENTICATE' sign operation");
+			operation = SC_SEC_OPERATION_AUTHENTICATE;
+		}
 		else if (sign_meth == SC_AC_NEVER)   {
 			rv = SC_ERROR_NOT_SUPPORTED;
 			LOG_TEST_GOTO_ERR(ctx, rv, "PSO_DST not allowed for this key");
@@ -3370,11 +3378,23 @@ iasecc_compute_signature_at(struct sc_card *card,
 	struct sc_apdu apdu;
 	size_t offs = 0, sz = 0;
 	unsigned char rbuf[SC_MAX_APDU_BUFFER_SIZE];
+	unsigned char digest_info[SC_MAX_APDU_BUFFER_SIZE];
+	size_t digest_info_len = sizeof(digest_info);
+	unsigned long hash = env->algorithm_flags & (SC_ALGORITHM_RSA_HASH_SHA1 | SC_ALGORITHM_RSA_HASH_SHA256);
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
 	if (env->operation != SC_SEC_OPERATION_AUTHENTICATE)
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "It's not SC_SEC_OPERATION_AUTHENTICATE");
+
+	/* Hash-and-sign done with INTERNAL AUTHENTICATE (see iasecc_set_security_env()) */
+	if (card->type == SC_CARD_TYPE_IASECC_OBERTHUR && hash) {
+		rv = sc_pkcs1_encode(ctx, SC_ALGORITHM_RSA_PAD_NONE | hash, in, in_len,
+				digest_info, &digest_info_len, prv->key_size * 8, NULL);
+		LOG_TEST_RET(ctx, rv, "Cannot build DigestInfo");
+		in = digest_info;
+		in_len = digest_info_len;
+	}
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x88, 0x00, 0x00);
 	apdu.datalen = in_len;
